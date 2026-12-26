@@ -18,6 +18,16 @@ jobs:
           M="-Xmx4g -XX:MaxMetaspaceSize=1g"
           P=FramedMVP/gradle.properties
           echo "org.gradle.jvmargs=$M" >> $P
+      - name: Fix code
+        run: |
+          G=FramedMVP/app/build.gradle.kts
+          R="release(37) { minorApiLevel = 2 }"
+          N="compileSdk { version = $R }"
+          sed -i "s/compileSdk = 37/$N/" $G
+          K=FramedMVP/app/src/main/java/com/example/framed
+          A="/^import android.hardware/a"
+          I="import androidx.camera.core.Camera"
+          sed -i "$A $I" $K/CameraScreen.kt
       - name: Download model
         run: |
           A=FramedMVP/app/src/main/assets
