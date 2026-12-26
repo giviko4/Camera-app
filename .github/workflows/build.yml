@@ -1,4 +1,3 @@
-
 name: Build APK
 on: [workflow_dispatch, push]
 
@@ -9,6 +8,7 @@ jobs:
       ASSETS: FramedMVP/app/src/main/assets
       MODEL: yolo26n.tflite  # must match MODEL in CompositionAnalyzer.kt
       DEPTH: midas_v21_small.tflite
+      FACE: face_landmarker.task
       NIMA: nima_mobilenetv2.tflite
       APK: FramedMVP/app/build/outputs/apk/debug/app-debug.apk
     steps:
@@ -29,6 +29,7 @@ jobs:
       - name: Check model name matches the code
         run: |
           grep -rF "\"$MODEL\"" FramedMVP/app/src/main/java
+          grep -rF "\"$FACE\"" FramedMVP/app/src/main/java
           grep -rF "\"$DEPTH\"" FramedMVP/app/src/main/java
           grep -rF "\"$NIMA\"" FramedMVP/app/src/main/java
 
@@ -51,6 +52,12 @@ jobs:
         run: |
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$DEPTH" https://github.com/isl-org/MiDaS/releases/download/v2_1/model_opt.tflite
           echo "93d871071edff1218973ce25ee27ce95ccd20450c70a55e1b89efa3f5a772cdd  $ASSETS/$DEPTH" | sha256sum -c
+
+      - name: Download face landmarker
+        run: |
+          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$FACE" https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          test "$(stat -c %s "$ASSETS/$FACE")" -gt 1000000
+          test "$(head -c 2 "$ASSETS/$FACE")" = "PK"
 
       - name: Verify models
         run: |
@@ -170,7 +177,7 @@ jobs:
           unzip -v "$APK" "assets/$MODEL" | grep -q "Stored"
           unzip -v "$APK" "assets/$NIMA" | grep -q "Stored"
 
-          for F in "$DEPTH" "$NIMA"; do unzip -v "$APK" "assets/$F" | grep -q "Stored"; done
+          for F in "$DEPTH" "$NIMA" "$FACE"; do unzip -v "$APK" "assets/$F" | grep -q "Stored"; done
 
       - uses: actions/upload-artifact@v4
         with:
