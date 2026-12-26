@@ -13,6 +13,11 @@ jobs:
         with:
           gradle-version: current
       - run: unzip -q FramedMVP.zip
+      - name: More memory
+        run: |
+          M="-Xmx4g -XX:MaxMetaspaceSize=1g"
+          P=FramedMVP/gradle.properties
+          echo "org.gradle.jvmargs=$M" >> $P
       - name: Download model
         run: |
           A=FramedMVP/app/src/main/assets
