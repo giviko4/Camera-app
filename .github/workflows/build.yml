@@ -15,5 +15,16 @@ jobs:
       - run: unzip -q FramedMVP.zip
       - name: Download model
         run: |
-          mkdir -p FramedMVP/app/src/main/assets
-          curl -fL -o FramedMVP/app/src/main/assets
+          A=FramedMVP/app/src/main/assets
+          H=https://storage.googleapis.com
+          P=download.tensorflow.org/models/tflite
+          D=task_library/object_detection/android
+          F=lite-model_efficientdet_lite0
+          F=${F}_detection_metadata_1.tflite
+          mkdir -p $A
+          curl -fL -o $A/efficientdet_lite0.tflite $H/$P/$D/$F
+      - run: gradle -p FramedMVP assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: framed-apk
+          path: FramedMVP/app/build/outputs/apk/debug/app-debug.apk
