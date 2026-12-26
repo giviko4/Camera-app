@@ -43,6 +43,31 @@ jobs:
           # A TFLite file has the text TFL3 at bytes 5-8
           test "$(head -c 8 "$ASSETS/$MODEL" | tail -c 4)" = "TFL3"
 
+      - name: Download film LUTs
+        run: |
+          B=https://huggingface.co/Norton0924/OpenSourceLuts/resolve/main/luts
+          D="$ASSETS/luts"
+          mkdir -p "$D"
+          get() { curl -fL --retry 5 --retry-all-errors -o "$D/$1" "$B/$2"; }
+          get p400.lut16  pro/olut_P09_rt.lut16    # Kodak Portra 400
+          get g200.lut16  daily/olut_D17_sl.lut16  # Kodak Gold 200
+          get n1600.lut16 daily/olut_D04_sl.lut16  # Fuji Natura 1600
+          get c800t.lut16 cine/olut_C13_sl.lut16   # Vision3 500T, the stock behind CineStill 800T
+          get mono.lut16  bw/olut_B09_rt.lut16     # Ilford HP5 Plus 400
+          printf '%s\n' \
+            'Film LUTs from https://huggingface.co/Norton0924/OpenSourceLuts' \
+            'p400, mono: RawTherapee Film Simulation, CC BY-SA 4.0' \
+            'g200, n1600, c800t: Spectral Film LUT, MIT' > "$D/ATTRIBUTION.txt"
+
+      - name: Verify film LUTs
+        run: |
+          ls -l "$ASSETS/luts"
+          for F in p400 g200 n1600 c800t mono; do
+            L="$ASSETS/luts/$F.lut16"
+            test "$(head -c 4 "$L")" = "LUT1"
+            test "$(stat -c %s "$L")" -eq 215630   # 8 byte header + 33x33x33 RGB16
+          done
+
       - name: Build APK
         run: gradle -p FramedMVP assembleDebug
 
