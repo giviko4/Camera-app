@@ -1,3 +1,4 @@
+
 name: Build APK
 on: [workflow_dispatch, push]
 
@@ -6,7 +7,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ASSETS: FramedMVP/app/src/main/assets
-      MODEL: efficientdet_lite0.tflite  # must match MODEL in CompositionAnalyzer.kt
+      MODEL: yolo26n.tflite  # must match MODEL in CompositionAnalyzer.kt
+      DEPTH: midas_v21_small.tflite
       NIMA: nima_mobilenetv2.tflite
       APK: FramedMVP/app/build/outputs/apk/debug/app-debug.apk
     steps:
@@ -27,28 +29,36 @@ jobs:
       - name: Check model name matches the code
         run: |
           grep -rF "\"$MODEL\"" FramedMVP/app/src/main/java
+          grep -rF "\"$DEPTH\"" FramedMVP/app/src/main/java
           grep -rF "\"$NIMA\"" FramedMVP/app/src/main/java
-
-      - name: Download model
-        run: |
-          H=https://storage.googleapis.com/download.tensorflow.org
-          P=models/tflite/task_library/object_detection/android
-          F=lite-model_efficientdet_lite0_detection_metadata_1.tflite
-          mkdir -p "$ASSETS"
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$MODEL" "$H/$P/$F"
-
-      - name: Verify model
-        run: |
-          ls -lh "$ASSETS"
-          SIZE=$(stat -c %s "$ASSETS/$MODEL")
-          echo "Model size: $SIZE bytes"
-          test "$SIZE" -gt 1000000
-          # A TFLite file has the text TFL3 at bytes 5-8
-          test "$(head -c 8 "$ASSETS/$MODEL" | tail -c 4)" = "TFL3"
 
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+
+      - name: Export YOLO26n to LiteRT
+        run: |
+          python -m venv /tmp/yolo
+          /tmp/yolo/bin/pip install -q torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cpu
+          /tmp/yolo/bin/pip install -q "ultralytics[export-litert]==8.4.231" litert-torch==0.10.0 torchao==0.17.0
+          curl -fL --retry 5 --retry-all-errors -o yolo26n.pt https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt
+          echo "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef  yolo26n.pt" | sha256sum -c
+          YOLO_AUTOINSTALL=false /tmp/yolo/bin/yolo export model=yolo26n.pt format=litert imgsz=640 nms=False
+          mkdir -p "$ASSETS"
+          cp yolo26n.tflite "$ASSETS/$MODEL"
+
+      - name: Download depth model (MiDaS v2.1 small, MIT)
+        run: |
+          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$DEPTH" https://github.com/isl-org/MiDaS/releases/download/v2_1/model_opt.tflite
+          echo "93d871071edff1218973ce25ee27ce95ccd20450c70a55e1b89efa3f5a772cdd  $ASSETS/$DEPTH" | sha256sum -c
+
+      - name: Verify models
+        run: |
+          ls -lh "$ASSETS"
+          for F in "$MODEL" "$DEPTH"; do
+            test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
+            test "$(head -c 8 "$ASSETS/$F" | tail -c 4)" = "TFL3"
+          done
 
       - name: Build NIMA aesthetic model (MobileNetV2 trained on AVA, MIT)
         run: |
@@ -159,6 +169,8 @@ jobs:
           unzip -v "$APK" "assets/$MODEL"
           unzip -v "$APK" "assets/$MODEL" | grep -q "Stored"
           unzip -v "$APK" "assets/$NIMA" | grep -q "Stored"
+
+          for F in "$DEPTH" "$NIMA"; do unzip -v "$APK" "assets/$F" | grep -q "Stored"; done
 
       - uses: actions/upload-artifact@v4
         with:
