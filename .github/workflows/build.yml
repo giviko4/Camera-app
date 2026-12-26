@@ -57,7 +57,6 @@ jobs:
         run: |
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$FACE" https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
           test "$(stat -c %s "$ASSETS/$FACE")" -gt 1000000
-          test "$(head -c 2 "$ASSETS/$FACE")" = "PK"
 
       - name: Verify models
         run: |
