@@ -25,7 +25,8 @@ jobs:
         run: unzip -q FramedMVP.zip
 
       - name: Check model name matches the code
-        run: grep -rF "\"$MODEL\"" FramedMVP/app/src/main/java
+        run: |
+          grep -rF "\"$MODEL\"" FramedMVP/app/src/main/java
           grep -rF "\"$NIMA\"" FramedMVP/app/src/main/java
 
       - name: Download model
