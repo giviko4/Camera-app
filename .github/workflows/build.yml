@@ -6,11 +6,12 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ASSETS: FramedMVP/app/src/main/assets
-      MODEL: yolo26n.tflite  # must match MODEL in CompositionAnalyzer.kt
+      MODEL: efficientdet_lite2.tflite  # must match MODEL in CompositionAnalyzer.kt
       DEPTH: midas_v21_small.tflite
       FACE: face_landmarker.task
       NIMA: nima_mobilenetv2.tflite
       APK: FramedMVP/app/build/outputs/apk/release/app-release.apk
+      AAB: FramedMVP/app/build/outputs/bundle/release/app-release.aab
     steps:
       - uses: actions/checkout@v5
 
@@ -37,16 +38,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Export YOLO26n to LiteRT
+      - name: Download object detector (EfficientDet-Lite2, Apache 2.0)
         run: |
-          python -m venv /tmp/yolo
-          /tmp/yolo/bin/pip install -q torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cpu
-          /tmp/yolo/bin/pip install -q "ultralytics[export-litert]==8.4.231" litert-torch==0.10.0 torchao==0.17.0
-          curl -fL --retry 5 --retry-all-errors -o yolo26n.pt https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt
-          echo "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef  yolo26n.pt" | sha256sum -c
-          YOLO_AUTOINSTALL=false /tmp/yolo/bin/yolo export model=yolo26n.pt format=litert imgsz=640 nms=False
           mkdir -p "$ASSETS"
-          cp yolo26n.tflite "$ASSETS/$MODEL"
+          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$MODEL" https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite
 
       - name: Download depth model (MiDaS v2.1 small, MIT)
         run: |
@@ -168,7 +163,16 @@ jobs:
           done
 
       - name: Build APK
-        run: gradle -p FramedMVP assembleRelease
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            export KEYSTORE_FILE="$RUNNER_TEMP/upload.jks"
+            echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+          fi
+          gradle -p FramedMVP assembleRelease bundleRelease
 
       - name: Verify model is inside the APK, uncompressed
         run: |
@@ -182,4 +186,10 @@ jobs:
         with:
           name: framed-apk
           path: ${{ env.APK }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playstore-aab
+          path: ${{ env.AAB }}
           if-no-files-found: error
