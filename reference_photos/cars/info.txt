@@ -1,0 +1,4 @@
+CARS MODE REFERENCE:
+• Place vehicles in the lower-third vertical band (y = 0.50 to 0.92), leaving atmospheric negative space above (buildings, trees, sky).
+• Strict wheel & bumper margin guard: never slice off tires, rims, or bumpers at the frame edges.
+• Favor classic 3/4 front or 3/4 rear-side angles with driving-direction lead room, diagonal warm sunlight highlights, and telephoto 2x–3x perspective compression.
