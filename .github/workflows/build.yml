@@ -10,7 +10,7 @@ jobs:
       DEPTH: midas_v21_small.tflite
       FACE: face_landmarker.task
       NIMA: nima_mobilenetv2.tflite
-      APK: FramedMVP/app/build/outputs/apk/debug/app-debug.apk
+      APK: FramedMVP/app/build/outputs/apk/release/app-release.apk
     steps:
       - uses: actions/checkout@v5
 
@@ -168,7 +168,7 @@ jobs:
           done
 
       - name: Build APK
-        run: gradle -p FramedMVP assembleDebug
+        run: gradle -p FramedMVP assembleRelease
 
       - name: Verify model is inside the APK, uncompressed
         run: |
