@@ -27,6 +27,14 @@ jobs:
       - name: Unzip project
         run: unzip -q FramedMVP.zip
 
+      - name: Check reference photo folders
+        run: |
+          for D in street cars interior food; do
+            N=$(find "reference_photos/$D" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) | wc -l)
+            echo "$D: $N photos"
+            test "$N" -gt 0
+          done
+
       - name: Check model name matches the code
         run: |
           grep -rF "\"$MODEL\"" FramedMVP/app/src/main/java
