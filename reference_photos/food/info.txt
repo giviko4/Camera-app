@@ -1,0 +1,4 @@
+FOOD MODE REFERENCE:
+• Group 2 to 4 cafe/table items (cups, desserts, plates) into a balanced visual triangle inside the lower-middle zone (y = 0.32..0.78) without slicing plate or cup rims.
+• Use blurred foreground edges (chair backs, table corners, leaves) for 3D editorial depth and diagonal table/window lines leading toward the dishes.
+• Support both 45-degree dining perspective and 90-degree top-down flat-lay framing, suggesting warm appetizing tones (Warm 400 / Amber 200).
