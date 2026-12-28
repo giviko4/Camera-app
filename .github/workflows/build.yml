@@ -170,6 +170,13 @@ jobs:
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/image_embedder.tflite" https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite
           /tmp/style/bin/python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/image_embedder.tflite" "$ASSETS/style_index.json"
 
+      - name: Bake Velvet 400 and HK Night LUTs
+        run: |
+          /tmp/style/bin/pip install -q scipy
+          /tmp/style/bin/python FramedMVP/tools/make_luts.py "$ASSETS/luts"
+          test "$(wc -l < "$ASSETS/luts/velvet400.cube")" -eq 35938
+          test "$(wc -l < "$ASSETS/luts/hknight.cube")" -eq 35938
+
       - name: Build APK
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
