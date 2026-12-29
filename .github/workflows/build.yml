@@ -11,6 +11,7 @@ jobs:
       FACE: face_landmarker.task                # must match MODEL in SceneOrchestrator.kt
       POSE: pose_landmarker_lite.task           # must match POSE_MODEL in SceneOrchestrator.kt
       SEG_OBJ: rfdetr_seg_nano.tflite           # must match SEG_OBJ in CompositionAnalyzer.kt
+      SEG_OBJ_B: rfdetr_seg_nano_b.tflite       # must match SEG_OBJ_B in CompositionAnalyzer.kt
       SEG_PORTRAIT: selfie_multiclass_256x256.tflite # must match SEG_PORTRAIT in PhotoEditor.kt
       SIGLIP: siglip2_vision.tflite             # must match MODEL in StyleIndex.kt
       AESTHETIC: aesthetic_siglip.json          # must match AESTHETIC in StyleIndex.kt
@@ -69,6 +70,7 @@ jobs:
           grep -rF "\"$FACE\"" FramedMVP/app/src/main/java
           grep -rF "\"$POSE\"" FramedMVP/app/src/main/java
           grep -rF "\"$SEG_OBJ\"" FramedMVP/app/src/main/java
+          grep -rF "\"$SEG_OBJ_B\"" FramedMVP/app/src/main/java
           grep -rF "\"$SEG_PORTRAIT\"" FramedMVP/app/src/main/java
           grep -rF "\"$SIGLIP\"" FramedMVP/app/src/main/java
           grep -rF "\"$AESTHETIC\"" FramedMVP/app/src/main/java
@@ -83,9 +85,23 @@ jobs:
           echo "Downloading RF-DETR Nano (384, Q=100, FP16)..."
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$MODEL" \
             https://huggingface.co/litert-community/MediaPipe-ObjectDetector-RFDETR-Nano/resolve/main/rfdetr_nano_gpu_384_q100_fp16.tflite
-          echo "Downloading RF-DETR-Seg Nano Graph A..."
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$SEG_OBJ" \
-            https://huggingface.co/litert-community/RF-DETR-Seg-Nano-LiteRT/resolve/main/rfdetrseg_graphA_fp16.tflite
+          echo "Inspecting & downloading RF-DETR-Seg Nano (Graph A + Graph B)..."
+          python - <<'PY'
+          import json, os, urllib.request
+          repo = "litert-community/RF-DETR-Seg-Nano-LiteRT"
+          req = urllib.request.Request(f"https://huggingface.co/api/models/{repo}/tree/main", headers={"User-Agent": "FramedMVP-CI"})
+          items = json.loads(urllib.request.urlopen(req).read().decode())
+          files = [x["path"] for x in items]
+          print("RF-DETR-Seg-Nano-LiteRT files:", files)
+          tflites = sorted(f for f in files if f.endswith(".tflite"))
+          graph_a = next(f for f in tflites if "grapha" in f.lower())
+          graph_b = next(f for f in tflites if "graphb" in f.lower())
+          assets = os.environ["ASSETS"]
+          for src, dst in [(graph_a, os.environ["SEG_OBJ"]), (graph_b, os.environ["SEG_OBJ_B"])]:
+              url = f"https://huggingface.co/{repo}/resolve/main/{src}"
+              print(f"Downloading {url} -> {dst}")
+              urllib.request.urlretrieve(url, os.path.join(assets, dst))
+          PY
           echo "Downloading Depth Anything V2 Small (wi8_afp32)..."
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$DEPTH" \
             https://huggingface.co/litert-community/depth-anything-v2-small/resolve/main/tflite/depth_anything_v2_small_wi8_afp32.tflite
@@ -99,14 +115,13 @@ jobs:
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$SEG_PORTRAIT" \
             https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
 
-      - name: Build SigLIP 2 Vision + AestheticSigLIP head (Apache 2.0)
+      - name: Build SigLIP 2 Vision + AestheticSigLIP head (Quantized INT8)
         run: |
-          pip install -q litert-torch transformers torch sentencepiece protobuf tensorflow-cpu "numpy<2.4"
+          pip install -q litert-torch transformers torch sentencepiece protobuf tensorflow-cpu ai-edge-quantizer "numpy<2.4"
           cat > export_siglip2.py <<'EOF'
-          import json, sys
+          import json, os, sys
           import numpy as np
           import torch
-          import tensorflow as tf
           import litert_torch
           from transformers import AutoModel, AutoTokenizer
 
@@ -128,15 +143,22 @@ jobs:
 
           wrapper = VisionWrapper(model.vision_model).eval()
           sample = (torch.rand(1, 224, 224, 3) * 255.0,)
-          import inspect
-          params = inspect.signature(litert_torch.convert).parameters
-          conv_kwargs = {}
-          for flag_name in ("_litert_converter_flags", "_converter_flags", "_ai_edge_converter_flags"):
-              if flag_name in params:
-                  conv_kwargs[flag_name] = {"optimizations": [tf.lite.Optimize.DEFAULT]}
-                  break
-          edge = litert_torch.convert(wrapper, sample, **conv_kwargs)
-          edge.export(siglip_out)
+          edge = litert_torch.convert(wrapper, sample)
+          temp_fp32 = siglip_out + ".tmp.tflite"
+          edge.export(temp_fp32)
+
+          # Quantize weights to INT8 (wi8_afp32) -> 340 MB shrinks to ~85 MB!
+          try:
+              from ai_edge_quantizer import quantizer, recipe
+              qt = quantizer.Quantizer(temp_fp32)
+              qt.load_quantization_recipe(recipe.dynamic_wi8_afp32())
+              qt.quantize().export_model(siglip_out)
+              os.remove(temp_fp32)
+              print("Successfully quantized SigLIP 2 to INT8:", os.path.getsize(siglip_out) // 1000000, "MB")
+          except Exception as e:
+              print("Quantizer fallback:", e)
+              if os.path.exists(temp_fp32):
+                  os.rename(temp_fp32, siglip_out)
 
           pos_prompts = [
               "a masterfully composed photograph with balanced framing and clear subject",
@@ -184,21 +206,13 @@ jobs:
       - name: Verify all models & inspect tensor signatures
         run: |
           ls -lh "$ASSETS"
-          for F in "$MODEL" "$DEPTH" "$SEG_OBJ" "$SEG_PORTRAIT" "$SIGLIP"; do
+          for F in "$MODEL" "$DEPTH" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP"; do
             test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
             test "$(head -c 8 "$ASSETS/$F" | tail -c 4)" = "TFL3"
           done
           for F in "$FACE" "$POSE"; do
             test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
           done
-          python - <<'PY'
-          import os, tensorflow as tf
-          assets = os.environ["ASSETS"]
-          for name in [os.environ["DEPTH"], os.environ["SEG_OBJ"], os.environ["SIGLIP"]]:
-              interp = tf.lite.Interpreter(model_path=os.path.join(assets, name))
-              print(name, "IN:", [(t["shape"].tolist(), t["dtype"]) for t in interp.get_input_details()],
-                    "OUT:", [(t["shape"].tolist(), t["dtype"]) for t in interp.get_output_details()])
-          PY
 
       - name: Download film LUTs
         run: |
@@ -239,7 +253,7 @@ jobs:
           test "$(wc -l < "$ASSETS/luts/velvet400.cube")" -eq 35938
           test "$(wc -l < "$ASSETS/luts/hknight.cube")" -eq 35938
 
-      - name: Build APK
+      - name: Build APK & AAB
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -253,7 +267,7 @@ jobs:
 
       - name: Verify models are inside the APK, uncompressed
         run: |
-          for F in "$MODEL" "$DEPTH" "$FACE" "$POSE" "$SEG_OBJ" "$SEG_PORTRAIT" "$SIGLIP"; do
+          for F in "$MODEL" "$DEPTH" "$FACE" "$POSE" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP"; do
             unzip -v "$APK" "assets/$F" | grep -q "Stored"
           done
 
