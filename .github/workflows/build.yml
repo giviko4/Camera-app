@@ -115,9 +115,9 @@ jobs:
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$SEG_PORTRAIT" \
             https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
 
-      - name: Build SigLIP 2 Vision + AestheticSigLIP head (Quantized INT8)
+      - name: Build SigLIP 2 Vision + AestheticSigLIP head
         run: |
-          pip install -q litert-torch transformers torch sentencepiece protobuf tensorflow-cpu ai-edge-quantizer "numpy<2.4"
+          pip install -q litert-torch transformers torch sentencepiece protobuf "numpy<2.4"
           cat > export_siglip2.py <<'EOF'
           import json, os, sys
           import numpy as np
@@ -144,21 +144,7 @@ jobs:
           wrapper = VisionWrapper(model.vision_model).eval()
           sample = (torch.rand(1, 224, 224, 3) * 255.0,)
           edge = litert_torch.convert(wrapper, sample)
-          temp_fp32 = siglip_out + ".tmp.tflite"
-          edge.export(temp_fp32)
-
-          # Quantize weights to INT8 (wi8_afp32) -> 340 MB shrinks to ~85 MB!
-          try:
-              from ai_edge_quantizer import quantizer, recipe
-              qt = quantizer.Quantizer(temp_fp32)
-              qt.load_quantization_recipe(recipe.dynamic_wi8_afp32())
-              qt.quantize().export_model(siglip_out)
-              os.remove(temp_fp32)
-              print("Successfully quantized SigLIP 2 to INT8:", os.path.getsize(siglip_out) // 1000000, "MB")
-          except Exception as e:
-              print("Quantizer fallback:", e)
-              if os.path.exists(temp_fp32):
-                  os.rename(temp_fp32, siglip_out)
+          edge.export(siglip_out)
 
           pos_prompts = [
               "a masterfully composed photograph with balanced framing and clear subject",
@@ -203,7 +189,7 @@ jobs:
           EOF
           python export_siglip2.py "$ASSETS/$SIGLIP" "$ASSETS/$AESTHETIC"
 
-      - name: Verify all models & inspect tensor signatures
+      - name: Verify all models
         run: |
           ls -lh "$ASSETS"
           for F in "$MODEL" "$DEPTH" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP"; do
@@ -242,13 +228,13 @@ jobs:
       - name: Build style index from reference photos (RF-DETR + SigLIP 2)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgles2
-          python -m venv /tmp/style
-          /tmp/style/bin/pip install -q mediapipe==0.10.35 pillow torch transformers "numpy<2.4" tensorflow-cpu==2.20.0
-          /tmp/style/bin/python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/$SIGLIP" "$ASSETS/style_index.json"
+          pip install -q mediapipe==0.10.35 pillow "numpy<2.4" tensorflow-cpu==2.20.0
+          python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/$SIGLIP" "$ASSETS/style_index.json"
+
       - name: Bake Velvet 400 and HK Night LUTs
         run: |
-          /tmp/style/bin/pip install -q scipy
-          /tmp/style/bin/python FramedMVP/tools/make_luts.py "$ASSETS/luts"
+          pip install -q scipy
+          python FramedMVP/tools/make_luts.py "$ASSETS/luts"
           test "$(wc -l < "$ASSETS/luts/velvet400.cube")" -eq 35938
           test "$(wc -l < "$ASSETS/luts/hknight.cube")" -eq 35938
 
