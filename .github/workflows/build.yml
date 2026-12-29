@@ -243,9 +243,8 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgles2
           python -m venv /tmp/style
-          /tmp/style/bin/pip install -q mediapipe==0.10.35 pillow torch "numpy<2.4" tensorflow-cpu==2.20.0
+          /tmp/style/bin/pip install -q mediapipe==0.10.35 pillow torch transformers "numpy<2.4" tensorflow-cpu==2.20.0
           /tmp/style/bin/python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/$SIGLIP" "$ASSETS/style_index.json"
-
       - name: Bake Velvet 400 and HK Night LUTs
         run: |
           /tmp/style/bin/pip install -q scipy
