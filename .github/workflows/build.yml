@@ -136,7 +136,6 @@ jobs:
                   self.vision = vision
 
               def forward(self, x):
-                  # Input x: [1, 224, 224, 3] float32 in 0..255
                   x = x.permute(0, 3, 1, 2) * (1.0 / 127.5) - 1.0
                   out = self.vision(pixel_values=x).pooler_output
                   return out / out.norm(p=2, dim=-1, keepdim=True)
@@ -195,6 +194,79 @@ jobs:
           for F in "$MODEL" "$DEPTH" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP"; do
             test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
             test "$(head -c 8 "$ASSETS/$F" | tail -c 4)" = "TFL3"
+          done
+          for F in "$FACE" "$POSE"; do
+            test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
+          done
+
+      - name: Download film LUTs
+        run: |
+          B=https://huggingface.co/Norton0924/OpenSourceLuts/resolve/main/luts
+          D="$ASSETS/luts"
+          mkdir -p "$D"
+          get() { curl -fL --retry 5 --retry-all-errors -o "$D/$1" "$B/$2"; }
+          get p400.lut16  pro/olut_P09_rt.lut16    # Kodak Portra 400
+          get g200.lut16  daily/olut_D17_sl.lut16  # Kodak Gold 200
+          get n1600.lut16 daily/olut_D04_sl.lut16  # Fuji Natura 1600
+          get c800t.lut16 cine/olut_C13_sl.lut16   # Vision3 500T, the stock behind CineStill 800T
+          get mono.lut16  bw/olut_B09_rt.lut16     # Ilford HP5 Plus 400
+          printf '%s\n' \
+            'Film LUTs from https://huggingface.co/Norton0924/OpenSourceLuts' \
+            'p400, mono: RawTherapee Film Simulation, CC BY-SA 4.0' \
+            'g200, n1600, c800t: Spectral Film LUT, MIT' > "$D/ATTRIBUTION.txt"
+
+      - name: Verify film LUTs
+        run: |
+          ls -l "$ASSETS/luts"
+          for F in p400 g200 n1600 c800t mono; do
+            L="$ASSETS/luts/$F.lut16"
+            test "$(head -c 4 "$L")" = "LUT1"
+            test "$(stat -c %s "$L")" -eq 215630   # 8 byte header + 33x33x33 RGB16
+          done
+
+      - name: Build style index from reference photos (RF-DETR + SigLIP 2)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgles2
+          python -m venv /tmp/style
+          /tmp/style/bin/pip install -q mediapipe==0.10.35 pillow torch "numpy<2.4" tensorflow-cpu==2.20.0
+          /tmp/style/bin/python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/$SIGLIP" "$ASSETS/style_index.json"
+
+      - name: Bake Velvet 400 and HK Night LUTs
+        run: |
+          /tmp/style/bin/pip install -q scipy
+          /tmp/style/bin/python FramedMVP/tools/make_luts.py "$ASSETS/luts"
+          test "$(wc -l < "$ASSETS/luts/velvet400.cube")" -eq 35938
+          test "$(wc -l < "$ASSETS/luts/hknight.cube")" -eq 35938
+
+      - name: Build APK & AAB
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            export KEYSTORE_FILE="$RUNNER_TEMP/upload.jks"
+            echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+          fi
+          gradle -p FramedMVP assembleRelease bundleRelease
+
+      - name: Verify models are inside the APK, uncompressed
+        run: |
+          for F in "$MODEL" "$DEPTH" "$FACE" "$POSE" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP"; do
+            unzip -v "$APK" "assets/$F" | grep -q "Stored"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: framed-apk
+          path: ${{ env.APK }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playstore-aab
+          path: ${{ env.AAB }}
+          if-no-files-found: error    test "$(head -c 8 "$ASSETS/$F" | tail -c 4)" = "TFL3"
           done
           for F in "$FACE" "$POSE"; do
             test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
