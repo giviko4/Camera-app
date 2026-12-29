@@ -101,7 +101,7 @@ jobs:
 
       - name: Build SigLIP 2 Vision + AestheticSigLIP head (Apache 2.0)
         run: |
-          pip install -q litert-torch transformers torch "numpy<2.4"
+          pip install -q litert-torch transformers torch sentencepiece protobuf tensorflow-cpu "numpy<2.4"
           cat > export_siglip2.py <<'EOF'
           import json, sys
           import numpy as np
