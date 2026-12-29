@@ -6,10 +6,14 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ASSETS: FramedMVP/app/src/main/assets
-      MODEL: efficientdet_lite2.tflite  # must match MODEL in CompositionAnalyzer.kt
-      DEPTH: midas_v21_small.tflite
-      FACE: face_landmarker.task
-      NIMA: nima_mobilenetv2.tflite
+      MODEL: rfdetr_nano.tflite                 # must match MODEL in CompositionAnalyzer.kt
+      DEPTH: depth_anything_v2_small.tflite     # must match DEPTH in CompositionAnalyzer.kt
+      FACE: face_landmarker.task                # must match MODEL in SceneOrchestrator.kt
+      POSE: pose_landmarker_lite.task           # must match POSE_MODEL in SceneOrchestrator.kt
+      SEG_OBJ: rfdetr_seg_nano.tflite           # must match SEG_OBJ in CompositionAnalyzer.kt
+      SEG_PORTRAIT: selfie_multiclass_256x256.tflite # must match SEG_PORTRAIT in PhotoEditor.kt
+      SIGLIP: siglip2_vision.tflite             # must match MODEL in StyleIndex.kt
+      AESTHETIC: aesthetic_siglip.json          # must match AESTHETIC in StyleIndex.kt
       APK: FramedMVP/app/build/outputs/apk/release/app-release.apk
       AAB: FramedMVP/app/build/outputs/bundle/release/app-release.aab
     steps:
@@ -58,115 +62,149 @@ jobs:
             test "$N" -gt 0
           done
 
-      - name: Check model name matches the code
+      - name: Check model names match the code
         run: |
           grep -rF "\"$MODEL\"" FramedMVP/app/src/main/java
-          grep -rF "\"$FACE\"" FramedMVP/app/src/main/java
           grep -rF "\"$DEPTH\"" FramedMVP/app/src/main/java
-          grep -rF "\"$NIMA\"" FramedMVP/app/src/main/java
+          grep -rF "\"$FACE\"" FramedMVP/app/src/main/java
+          grep -rF "\"$POSE\"" FramedMVP/app/src/main/java
+          grep -rF "\"$SEG_OBJ\"" FramedMVP/app/src/main/java
+          grep -rF "\"$SEG_PORTRAIT\"" FramedMVP/app/src/main/java
+          grep -rF "\"$SIGLIP\"" FramedMVP/app/src/main/java
+          grep -rF "\"$AESTHETIC\"" FramedMVP/app/src/main/java
 
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
-      - name: Download object detector (EfficientDet-Lite2, Apache 2.0)
+      - name: Download Apache 2.0 vision & segmentation models
         run: |
           mkdir -p "$ASSETS"
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$MODEL" https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite
+          python - <<'PY'
+          import json, urllib.request, os
 
-      - name: Download depth model (MiDaS v2.1 small, MIT)
+          assets = os.environ["ASSETS"]
+
+          def hf_pick_tflite(repo, dest):
+              url = f"https://huggingface.co/api/models/{repo}/tree/main"
+              req = urllib.request.Request(url, headers={"User-Agent": "FramedMVP-CI"})
+              items = json.loads(urllib.request.urlopen(req).read().decode())
+              files = [x["path"] for x in items if x.get("path", "").endswith(".tflite")]
+              assert files, f"No .tflite found in {repo}"
+              pick = next((f for f in files if "int8" in f.lower()), next((f for f in files if "fp16" in f.lower()), files[0]))
+              dl = f"https://huggingface.co/{repo}/resolve/main/{pick}"
+              print(f"Downloading {dl} -> {dest}")
+              urllib.request.urlretrieve(dl, dest)
+
+          hf_pick_tflite("litert-community/MediaPipe-ObjectDetector-RFDETR-Nano", os.path.join(assets, os.environ["MODEL"]))
+          hf_pick_tflite("litert-community/RF-DETR-Seg-Nano-LiteRT", os.path.join(assets, os.environ["SEG_OBJ"]))
+          PY
+          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$DEPTH" \
+            https://huggingface.co/litert-community/depth-anything-v2-small/resolve/main/depth_anything_v2_small_wi8_afp32.tflite
+          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$FACE" \
+            https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$POSE" \
+            https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
+          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$SEG_PORTRAIT" \
+            https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
+
+      - name: Build SigLIP 2 Vision + AestheticSigLIP head (Apache 2.0)
         run: |
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$DEPTH" https://github.com/isl-org/MiDaS/releases/download/v2_1/model_opt.tflite
-          echo "93d871071edff1218973ce25ee27ce95ccd20450c70a55e1b89efa3f5a772cdd  $ASSETS/$DEPTH" | sha256sum -c
+          pip install -q litert-torch transformers torch "numpy<2.4"
+          cat > export_siglip2.py <<'EOF'
+          import json, sys
+          import numpy as np
+          import torch
+          import tensorflow as tf
+          import litert_torch
+          from transformers import AutoModel, AutoTokenizer
 
-      - name: Download face landmarker
-        run: |
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$FACE" https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
-          test "$(stat -c %s "$ASSETS/$FACE")" -gt 1000000
+          siglip_out, aes_out = sys.argv[1:3]
+          model_id = "google/siglip2-base-patch16-224"
+          model = AutoModel.from_pretrained(model_id).eval()
+          tokenizer = AutoTokenizer.from_pretrained(model_id)
 
-      - name: Verify models
+          class VisionWrapper(torch.nn.Module):
+              def __init__(self, vision):
+                  super().__init__()
+                  self.vision = vision
+
+              def forward(self, x):
+                  # Input x: [1, 224, 224, 3] float32 in 0..255
+                  x = x.permute(0, 3, 1, 2) * (1.0 / 127.5) - 1.0
+                  out = self.vision(pixel_values=x).pooler_output
+                  return out / out.norm(p=2, dim=-1, keepdim=True)
+
+          wrapper = VisionWrapper(model.vision_model).eval()
+          sample = (torch.rand(1, 224, 224, 3) * 255.0,)
+          edge = litert_torch.convert(
+              wrapper,
+              sample,
+              _ai_edge_converter_flags={"optimizations": [tf.lite.Optimize.DEFAULT]},
+          )
+          edge.export(siglip_out)
+
+          pos_prompts = [
+              "a masterfully composed photograph with balanced framing and clear subject",
+              "professional photography with beautiful natural lighting and clean background",
+              "award winning photo with strong rule of thirds composition and crisp focus",
+              "visually pleasing candid shot with harmonious colors and clear depth",
+              "stunning architectural or street photography with leading lines and balance",
+          ]
+          neg_prompts = [
+              "a badly framed amateur snapshot with the subject awkwardly cut off at the edge",
+              "cluttered messy photo with distracting background and poor composition",
+              "blurry out of focus picture with flat dull lighting and tilted horizon",
+              "empty featureless wall or accidental photo with nothing in focus",
+              "overcrowded unbalanced frame with cut off heads or limbs",
+          ]
+
+          def encode_texts(texts):
+              inp = tokenizer(
+                  [t.lower() for t in texts],
+                  padding="max_length",
+                  max_length=64,
+                  truncation=True,
+                  return_tensors="pt",
+              )
+              with torch.no_grad():
+                  feats = model.get_text_features(**inp)
+                  if not isinstance(feats, torch.Tensor):
+                      feats = feats.pooler_output
+                  feats = feats / feats.norm(p=2, dim=-1, keepdim=True)
+              return feats.cpu().numpy()
+
+          w = encode_texts(pos_prompts).mean(axis=0) - encode_texts(neg_prompts).mean(axis=0)
+          w = w / np.linalg.norm(w)
+          payload = {
+              "dim": int(w.shape[0]),
+              "w": [round(float(v), 5) for v in w],
+              "bias": 5.5,
+              "scale": 35.0,
+          }
+          with open(aes_out, "w") as f:
+              json.dump(payload, f, separators=(",", ":"))
+          EOF
+          python export_siglip2.py "$ASSETS/$SIGLIP" "$ASSETS/$AESTHETIC"
+
+      - name: Verify all models & inspect tensor signatures
         run: |
           ls -lh "$ASSETS"
-          for F in "$MODEL" "$DEPTH"; do
+          for F in "$MODEL" "$DEPTH" "$SEG_OBJ" "$SEG_PORTRAIT" "$SIGLIP"; do
             test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
             test "$(head -c 8 "$ASSETS/$F" | tail -c 4)" = "TFL3"
           done
-
-      - name: Build NIMA aesthetic model (MobileNetV2 trained on AVA, MIT)
-        run: |
-          pip install -q tensorflow-cpu==2.20.0 "numpy<2.4"
-          U=https://raw.githubusercontent.com/sarev/photonarium-models/c93cfb3ba7bf3a98d92be48f76190397e4ceff55
-          curl -fL --retry 5 --retry-all-errors -o nima.pth "$U/nima-mobilenetv2-ava.pth"
-          echo "d59436a40a85c3f2ca9bfcb8e33f4a825b378a8f6596f7b61cda9e8406119fe3  nima.pth" | sha256sum -c
-          cat > convert_nima.py <<'EOF'
-          import collections, pickle, struct, sys
-          import numpy as np
-          import tensorflow as tf
-          from tensorflow.keras import layers as L
-
-          def read_pth(path):  # legacy PyTorch file, read without PyTorch and with an allow-list
-              types = {'FloatStorage': np.float32, 'LongStorage': np.int64}
-              store = {}
-              class U(pickle.Unpickler):
-                  def find_class(self, m, n):
-                      if (m, n) == ('collections', 'OrderedDict'): return collections.OrderedDict
-                      if m == 'torch' and n in types: return n
-                      if m == 'torch._utils' and n.startswith('_rebuild_tensor'):
-                          return lambda st, off, size, *a: (st, off, size)
-                      raise ValueError(f'unexpected {m}.{n}')
-                  def persistent_load(self, p):
-                      store[p[2]] = types[p[1]]
-                      return p[2]
-              with open(path, 'rb') as f:
-                  for _ in range(3): U(f).load()
-                  state, data = U(f).load(), {}
-                  for k in U(f).load():
-                      n = struct.unpack('<q', f.read(8))[0]
-                      data[k] = np.frombuffer(f.read(n * store[k]().itemsize), store[k])
-              return {name: data[st][off:off + int(np.prod(size))].reshape(size)
-                      for name, (st, off, size) in state.items()}
-
-          w = read_pth(sys.argv[1])
-
-          def bn(x, key, relu=True, cap=6.0):
-              layer = L.BatchNormalization(epsilon=1e-5)
-              x = layer(x, training=False)
-              layer.set_weights([w[f'{key}.{s}'] for s in ('weight', 'bias', 'running_mean', 'running_var')])
-              return L.ReLU(cap)(x) if relu else x
-
-          def conv(x, key, stride=1, depthwise=False):
-              k = w[key + '.weight']
-              if k.shape[-1] == 3: x = L.ZeroPadding2D(1)(x)  # PyTorch pads both sides equally
-              if depthwise:
-                  layer, k = L.DepthwiseConv2D(3, stride, use_bias=False), k.transpose(2, 3, 0, 1)
-              else:
-                  layer, k = L.Conv2D(k.shape[0], k.shape[-1], stride, use_bias=False), k.transpose(2, 3, 1, 0)
-              x = layer(x)
-              layer.set_weights([k])
-              return x
-
-          inp = L.Input((224, 224, 3), batch_size=1)  # RGB 0..255
-          x = L.Normalization(mean=[123.675, 116.28, 103.53],
-                              variance=[58.395 ** 2, 57.12 ** 2, 57.375 ** 2])(inp)
-          x = bn(conv(x, 'base_model.0.0.0', 2), 'base_model.0.0.1', cap=None)  # plain ReLU, as trained
-          strides = [1, 2, 1, 2, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1]
-          for i, s in enumerate(strides, 1):
-              p, start = f'base_model.0.{i}.conv', x
-              x = bn(conv(x, p + '.0'), p + '.1')
-              x = bn(conv(x, p + '.3', s, True), p + '.4')
-              x = bn(conv(x, p + '.6'), p + '.7', False)
-              if s == 1 and start.shape[-1] == x.shape[-1]: x = L.Add()([start, x])
-          x = bn(conv(x, 'base_model.0.18.0'), 'base_model.0.18.1', cap=None)
-          x = L.GlobalAveragePooling2D()(x)
-          head = L.Dense(10, activation='softmax')
-          out = head(x)
-          head.set_weights([w['head.2.weight'].T, w['head.2.bias']])
-          model = tf.keras.Model(inp, out)
-          open(sys.argv[2], 'wb').write(tf.lite.TFLiteConverter.from_keras_model(model).convert())
-          EOF
-          python convert_nima.py nima.pth "$ASSETS/$NIMA"
-          test "$(head -c 8 "$ASSETS/$NIMA" | tail -c 4)" = "TFL3"
-          test "$(stat -c %s "$ASSETS/$NIMA")" -gt 8000000
+          for F in "$FACE" "$POSE"; do
+            test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
+          done
+          python - <<'PY'
+          import os, tensorflow as tf
+          assets = os.environ["ASSETS"]
+          for name in [os.environ["DEPTH"], os.environ["SEG_OBJ"], os.environ["SIGLIP"]]:
+              interp = tf.lite.Interpreter(model_path=os.path.join(assets, name))
+              print(name, "IN:", [(t["shape"].tolist(), t["dtype"]) for t in interp.get_input_details()],
+                    "OUT:", [(t["shape"].tolist(), t["dtype"]) for t in interp.get_output_details()])
+          PY
 
       - name: Download film LUTs
         run: |
@@ -193,13 +231,12 @@ jobs:
             test "$(stat -c %s "$L")" -eq 215630   # 8 byte header + 33x33x33 RGB16
           done
 
-      - name: Build style index from reference photos
+      - name: Build style index from reference photos (RF-DETR + SigLIP 2)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgles2
           python -m venv /tmp/style
-          /tmp/style/bin/pip install -q mediapipe==0.10.35 pillow numpy
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/image_embedder.tflite" https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite
-          /tmp/style/bin/python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/image_embedder.tflite" "$ASSETS/style_index.json"
+          /tmp/style/bin/pip install -q mediapipe==0.10.35 pillow numpy tensorflow-cpu==2.20.0
+          /tmp/style/bin/python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/$SIGLIP" "$ASSETS/style_index.json"
 
       - name: Bake Velvet 400 and HK Night LUTs
         run: |
@@ -220,13 +257,11 @@ jobs:
           fi
           gradle -p FramedMVP assembleRelease bundleRelease
 
-      - name: Verify model is inside the APK, uncompressed
+      - name: Verify models are inside the APK, uncompressed
         run: |
-          unzip -v "$APK" "assets/$MODEL"
-          unzip -v "$APK" "assets/$MODEL" | grep -q "Stored"
-          unzip -v "$APK" "assets/$NIMA" | grep -q "Stored"
-
-          for F in "$DEPTH" "$NIMA" "$FACE"; do unzip -v "$APK" "assets/$F" | grep -q "Stored"; done
+          for F in "$MODEL" "$DEPTH" "$FACE" "$POSE" "$SEG_OBJ" "$SEG_PORTRAIT" "$SIGLIP"; do
+            unzip -v "$APK" "assets/$F" | grep -q "Stored"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
