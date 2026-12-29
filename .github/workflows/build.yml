@@ -80,31 +80,22 @@ jobs:
       - name: Download Apache 2.0 vision & segmentation models
         run: |
           mkdir -p "$ASSETS"
-          python - <<'PY'
-          import json, urllib.request, os
-
-          assets = os.environ["ASSETS"]
-
-          def hf_pick_tflite(repo, dest):
-              url = f"https://huggingface.co/api/models/{repo}/tree/main"
-              req = urllib.request.Request(url, headers={"User-Agent": "FramedMVP-CI"})
-              items = json.loads(urllib.request.urlopen(req).read().decode())
-              files = [x["path"] for x in items if x.get("path", "").endswith(".tflite")]
-              assert files, f"No .tflite found in {repo}"
-              pick = next((f for f in files if "int8" in f.lower()), next((f for f in files if "fp16" in f.lower()), files[0]))
-              dl = f"https://huggingface.co/{repo}/resolve/main/{pick}"
-              print(f"Downloading {dl} -> {dest}")
-              urllib.request.urlretrieve(dl, dest)
-
-          hf_pick_tflite("litert-community/MediaPipe-ObjectDetector-RFDETR-Nano", os.path.join(assets, os.environ["MODEL"]))
-          hf_pick_tflite("litert-community/RF-DETR-Seg-Nano-LiteRT", os.path.join(assets, os.environ["SEG_OBJ"]))
-          PY
+          echo "Downloading RF-DETR Nano (384, Q=100, FP16)..."
+          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$MODEL" \
+            https://huggingface.co/litert-community/MediaPipe-ObjectDetector-RFDETR-Nano/resolve/main/rfdetr_nano_gpu_384_q100_fp16.tflite
+          echo "Downloading RF-DETR-Seg Nano Graph A..."
+          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$SEG_OBJ" \
+            https://huggingface.co/litert-community/RF-DETR-Seg-Nano-LiteRT/resolve/main/rfdetrseg_graphA_fp16.tflite
+          echo "Downloading Depth Anything V2 Small (wi8_afp32)..."
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$DEPTH" \
-            https://huggingface.co/litert-community/depth-anything-v2-small/resolve/main/depth_anything_v2_small_wi8_afp32.tflite
+            https://huggingface.co/litert-community/depth-anything-v2-small/resolve/main/tflite/depth_anything_v2_small_wi8_afp32.tflite
+          echo "Downloading Face Landmarker..."
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$FACE" \
             https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          echo "Downloading Pose Landmarker Lite..."
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$POSE" \
             https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
+          echo "Downloading Selfie Multiclass Segmenter..."
           curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$SEG_PORTRAIT" \
             https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
 
