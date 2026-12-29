@@ -45,7 +45,7 @@ jobs:
           for f in ActionPill ActionRow AppGalleryScreen CameraScreen CompositionAnalyzer CompositionEngine DeviceMotion FilmLabEngine FilmThumbnails FocusControls FocusPeaking FramingState LightHint MainActivity ModePill OverlayCanvas PhotoEditor PhotoMeta PhotoViewer SceneOrchestrator StyleIndex VisualTracker; do
             [ -f $SRC/$f.kt ] || { echo "::error::Missing $f.kt"; fail=1; }
           done
-          for f in tools/build_style_index.py tools/make_luts.py app/build.gradle.kts app/proguard-rules.pro app/src/main/AndroidManifest.xml; do
+          for f in tools/build_style_index.py tools/check_models.py tools/make_luts.py app/build.gradle.kts app/proguard-rules.pro app/src/main/AndroidManifest.xml; do
             [ -f $P/$f ] || { echo "::error::Missing $f"; fail=1; }
           done
           bad=$(find $P -name 'ai_studio_code*' -o -name '* (*).kt'; find $P -name '*.kt' ! -path "$SRC/*")
@@ -65,15 +65,9 @@ jobs:
 
       - name: Check model names match the code
         run: |
-          grep -rF "\"$MODEL\"" FramedMVP/app/src/main/java
-          grep -rF "\"$DEPTH\"" FramedMVP/app/src/main/java
-          grep -rF "\"$FACE\"" FramedMVP/app/src/main/java
-          grep -rF "\"$POSE\"" FramedMVP/app/src/main/java
-          grep -rF "\"$SEG_OBJ\"" FramedMVP/app/src/main/java
-          grep -rF "\"$SEG_OBJ_B\"" FramedMVP/app/src/main/java
-          grep -rF "\"$SEG_PORTRAIT\"" FramedMVP/app/src/main/java
-          grep -rF "\"$SIGLIP\"" FramedMVP/app/src/main/java
-          grep -rF "\"$AESTHETIC\"" FramedMVP/app/src/main/java
+          for N in "$MODEL" "$DEPTH" "$FACE" "$POSE" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP" "$AESTHETIC"; do
+            grep -rF "\"$N\"" FramedMVP/app/src/main/java
+          done
 
       - uses: actions/setup-python@v6
         with:
@@ -82,44 +76,22 @@ jobs:
       - name: Download Apache 2.0 vision & segmentation models
         run: |
           mkdir -p "$ASSETS"
-          echo "Downloading RF-DETR Nano (384, Q=100, FP16)..."
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$MODEL" \
-            https://huggingface.co/litert-community/MediaPipe-ObjectDetector-RFDETR-Nano/resolve/main/rfdetr_nano_gpu_384_q100_fp16.tflite
-          echo "Inspecting & downloading RF-DETR-Seg Nano (Graph A + Graph B)..."
-          python - <<'PY'
-          import json, os, urllib.request
-          repo = "litert-community/RF-DETR-Seg-Nano-LiteRT"
-          req = urllib.request.Request(f"https://huggingface.co/api/models/{repo}/tree/main", headers={"User-Agent": "FramedMVP-CI"})
-          items = json.loads(urllib.request.urlopen(req).read().decode())
-          files = [x["path"] for x in items]
-          print("RF-DETR-Seg-Nano-LiteRT files:", files)
-          tflites = sorted(f for f in files if f.endswith(".tflite"))
-          graph_a = next(f for f in tflites if "grapha" in f.lower())
-          graph_b = next(f for f in tflites if "graphb" in f.lower())
-          assets = os.environ["ASSETS"]
-          for src, dst in [(graph_a, os.environ["SEG_OBJ"]), (graph_b, os.environ["SEG_OBJ_B"])]:
-              url = f"https://huggingface.co/{repo}/resolve/main/{src}"
-              print(f"Downloading {url} -> {dst}")
-              urllib.request.urlretrieve(url, os.path.join(assets, dst))
-          PY
-          echo "Downloading Depth Anything V2 Small (wi8_afp32)..."
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$DEPTH" \
-            https://huggingface.co/litert-community/depth-anything-v2-small/resolve/main/tflite/depth_anything_v2_small_wi8_afp32.tflite
-          echo "Downloading Face Landmarker..."
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$FACE" \
-            https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
-          echo "Downloading Pose Landmarker Lite..."
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$POSE" \
-            https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
-          echo "Downloading Selfie Multiclass Segmenter..."
-          curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$SEG_PORTRAIT" \
-            https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
+          get() { curl -fL --retry 5 --retry-all-errors -o "$ASSETS/$1" "$2"; }
+          get "$MODEL" https://huggingface.co/litert-community/MediaPipe-ObjectDetector-RFDETR-Nano/resolve/main/rfdetr_nano_gpu_384_q100_fp16.tflite
+          S=https://huggingface.co/litert-community/RF-DETR-Seg-Nano-LiteRT/resolve/main
+          get "$SEG_OBJ" "$S/rfdetrseg_graphA_fp16.tflite"
+          get "$SEG_OBJ_B" "$S/rfdetrseg_graphB_fp16.tflite"
+          for B in clspos.bin pospatch.bin query_feat.bin refpoint_embed.bin; do get "$B" "$S/$B"; done
+          get "$DEPTH" https://huggingface.co/litert-community/depth-anything-v2-small/resolve/main/tflite/depth_anything_v2_small_wi8_afp32.tflite
+          get "$FACE" https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          get "$POSE" https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
+          get "$SEG_PORTRAIT" https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
 
       - name: Build SigLIP 2 Vision + AestheticSigLIP head
         run: |
           pip install -q litert-torch transformers torch sentencepiece protobuf "numpy<2.4"
           cat > export_siglip2.py <<'EOF'
-          import json, os, sys
+          import json, sys
           import numpy as np
           import torch
           import litert_torch
@@ -161,13 +133,8 @@ jobs:
           ]
 
           def encode_texts(texts):
-              inp = tokenizer(
-                  [t.lower() for t in texts],
-                  padding="max_length",
-                  max_length=64,
-                  truncation=True,
-                  return_tensors="pt",
-              )
+              inp = tokenizer([t.lower() for t in texts], padding="max_length",
+                              max_length=64, truncation=True, return_tensors="pt")
               with torch.no_grad():
                   feats = model.get_text_features(**inp)
                   if not isinstance(feats, torch.Tensor):
@@ -177,18 +144,13 @@ jobs:
 
           w = encode_texts(pos_prompts).mean(axis=0) - encode_texts(neg_prompts).mean(axis=0)
           w = w / np.linalg.norm(w)
-          payload = {
-              "dim": int(w.shape[0]),
-              "w": [round(float(v), 5) for v in w],
-              "bias": 5.5,
-              "scale": 35.0,
-          }
+          payload = {"dim": int(w.shape[0]), "w": [round(float(v), 5) for v in w], "bias": 5.5, "scale": 35.0}
           with open(aes_out, "w") as f:
               json.dump(payload, f, separators=(",", ":"))
           EOF
           python export_siglip2.py "$ASSETS/$SIGLIP" "$ASSETS/$AESTHETIC"
 
-      - name: Verify all models
+      - name: Verify all model files
         run: |
           ls -lh "$ASSETS"
           for F in "$MODEL" "$DEPTH" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP"; do
@@ -198,6 +160,17 @@ jobs:
           for F in "$FACE" "$POSE"; do
             test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
           done
+          test "$(stat -c %s "$ASSETS/clspos.bin")" -eq 1536
+          test "$(stat -c %s "$ASSETS/pospatch.bin")" -eq 1038336
+          test "$(stat -c %s "$ASSETS/query_feat.bin")" -eq 102400
+          test "$(stat -c %s "$ASSETS/refpoint_embed.bin")" -eq 1600
+
+      - name: Run every model on real photos
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgles2
+          python -m venv /tmp/style
+          /tmp/style/bin/pip install -q mediapipe==1.5.0 ai-edge-litert pillow "numpy<2.4" tensorflow-cpu==2.20.0
+          /tmp/style/bin/python FramedMVP/tools/check_models.py "$ASSETS" reference_photos
 
       - name: Download film LUTs
         run: |
@@ -226,87 +199,12 @@ jobs:
 
       - name: Build style index from reference photos (RF-DETR + SigLIP 2)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgles2
-          python -m venv /tmp/style
-          /tmp/style/bin/pip install -q mediapipe==0.10.35 pillow torch "numpy<2.4" tensorflow-cpu==2.20.0
           /tmp/style/bin/python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/$SIGLIP" "$ASSETS/style_index.json"
 
       - name: Bake Velvet 400 and HK Night LUTs
         run: |
           /tmp/style/bin/pip install -q scipy
           /tmp/style/bin/python FramedMVP/tools/make_luts.py "$ASSETS/luts"
-          test "$(wc -l < "$ASSETS/luts/velvet400.cube")" -eq 35938
-          test "$(wc -l < "$ASSETS/luts/hknight.cube")" -eq 35938
-
-      - name: Build APK & AAB
-        env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            export KEYSTORE_FILE="$RUNNER_TEMP/upload.jks"
-            echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
-          fi
-          gradle -p FramedMVP assembleRelease bundleRelease
-
-      - name: Verify models are inside the APK, uncompressed
-        run: |
-          for F in "$MODEL" "$DEPTH" "$FACE" "$POSE" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP"; do
-            unzip -v "$APK" "assets/$F" | grep -q "Stored"
-          done
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: framed-apk
-          path: ${{ env.APK }}
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: playstore-aab
-          path: ${{ env.AAB }}
-          if-no-files-found: error    test "$(head -c 8 "$ASSETS/$F" | tail -c 4)" = "TFL3"
-          done
-          for F in "$FACE" "$POSE"; do
-            test "$(stat -c %s "$ASSETS/$F")" -gt 1000000
-          done
-
-      - name: Download film LUTs
-        run: |
-          B=https://huggingface.co/Norton0924/OpenSourceLuts/resolve/main/luts
-          D="$ASSETS/luts"
-          mkdir -p "$D"
-          get() { curl -fL --retry 5 --retry-all-errors -o "$D/$1" "$B/$2"; }
-          get p400.lut16  pro/olut_P09_rt.lut16    # Kodak Portra 400
-          get g200.lut16  daily/olut_D17_sl.lut16  # Kodak Gold 200
-          get n1600.lut16 daily/olut_D04_sl.lut16  # Fuji Natura 1600
-          get c800t.lut16 cine/olut_C13_sl.lut16   # Vision3 500T, the stock behind CineStill 800T
-          get mono.lut16  bw/olut_B09_rt.lut16     # Ilford HP5 Plus 400
-          printf '%s\n' \
-            'Film LUTs from https://huggingface.co/Norton0924/OpenSourceLuts' \
-            'p400, mono: RawTherapee Film Simulation, CC BY-SA 4.0' \
-            'g200, n1600, c800t: Spectral Film LUT, MIT' > "$D/ATTRIBUTION.txt"
-
-      - name: Verify film LUTs
-        run: |
-          ls -l "$ASSETS/luts"
-          for F in p400 g200 n1600 c800t mono; do
-            L="$ASSETS/luts/$F.lut16"
-            test "$(head -c 4 "$L")" = "LUT1"
-            test "$(stat -c %s "$L")" -eq 215630   # 8 byte header + 33x33x33 RGB16
-          done
-
-      - name: Build style index from reference photos (RF-DETR + SigLIP 2)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgles2
-          pip install -q mediapipe==0.10.35 pillow "numpy<2.4" tensorflow-cpu==2.20.0
-          python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/$SIGLIP" "$ASSETS/style_index.json"
-
-      - name: Bake Velvet 400 and HK Night LUTs
-        run: |
-          pip install -q scipy
-          python FramedMVP/tools/make_luts.py "$ASSETS/luts"
           test "$(wc -l < "$ASSETS/luts/velvet400.cube")" -eq 35938
           test "$(wc -l < "$ASSETS/luts/hknight.cube")" -eq 35938
 
