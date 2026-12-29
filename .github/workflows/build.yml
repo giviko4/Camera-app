@@ -128,11 +128,14 @@ jobs:
 
           wrapper = VisionWrapper(model.vision_model).eval()
           sample = (torch.rand(1, 224, 224, 3) * 255.0,)
-          edge = litert_torch.convert(
-              wrapper,
-              sample,
-              _ai_edge_converter_flags={"optimizations": [tf.lite.Optimize.DEFAULT]},
-          )
+          import inspect
+          params = inspect.signature(litert_torch.convert).parameters
+          conv_kwargs = {}
+          for flag_name in ("_litert_converter_flags", "_converter_flags", "_ai_edge_converter_flags"):
+              if flag_name in params:
+                  conv_kwargs[flag_name] = {"optimizations": [tf.lite.Optimize.DEFAULT]}
+                  break
+          edge = litert_torch.convert(wrapper, sample, **conv_kwargs)
           edge.export(siglip_out)
 
           pos_prompts = [
