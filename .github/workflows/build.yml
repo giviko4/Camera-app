@@ -27,6 +27,29 @@ jobs:
       - name: Unzip project
         run: unzip -q FramedMVP.zip
 
+      - name: Preflight checks
+        run: |
+          P=FramedMVP
+          if [ ! -d $P/app ] && [ -d $P/$P/app ]; then
+            mv $P/$P /tmp/inner && rm -rf $P && mv /tmp/inner $P
+            echo "::warning::Fixed double-nested folder"
+          fi
+          SRC=$P/app/src/main/java/com/lenscraft/aicamera
+          grep -rl --include=*.kt 'com\.example\.framed' $SRC | xargs -r sed -i 's/com\.example\.framed/com.lenscraft.aicamera/g'
+          fail=0
+          for f in ActionPill ActionRow AppGalleryScreen CameraScreen CompositionAnalyzer CompositionEngine DeviceMotion FilmLabEngine FilmThumbnails FocusControls FocusPeaking FramingState LightHint MainActivity ModePill OverlayCanvas PhotoEditor PhotoMeta PhotoViewer SceneOrchestrator StyleIndex VisualTracker; do
+            [ -f $SRC/$f.kt ] || { echo "::error::Missing $f.kt"; fail=1; }
+          done
+          for f in tools/build_style_index.py tools/make_luts.py app/build.gradle.kts app/proguard-rules.pro app/src/main/AndroidManifest.xml; do
+            [ -f $P/$f ] || { echo "::error::Missing $f"; fail=1; }
+          done
+          bad=$(find $P -name 'ai_studio_code*' -o -name '* (*).kt'; find $P -name '*.kt' ! -path "$SRC/*")
+          [ -z "$bad" ] || { echo "::error::Misplaced or unrenamed: $bad"; fail=1; }
+          for f in $SRC/*.kt; do
+            grep -q '^package com\.lenscraft\.aicamera' $f || { echo "::error::Wrong package in $f"; fail=1; }
+          done
+          exit $fail
+
       - name: Check reference photo folders
         run: |
           for D in street cars interior food; do
