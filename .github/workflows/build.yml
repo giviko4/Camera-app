@@ -15,7 +15,7 @@ jobs:
       SEG_PORTRAIT: selfie_multiclass_256x256.tflite # must match SEG_PORTRAIT in PhotoEditor.kt
       SIGLIP: siglip2_vision.tflite             # must match MODEL in StyleIndex.kt
       AESTHETIC: aesthetic_siglip.json          # must match AESTHETIC in StyleIndex.kt
-      SPEKTRAFILM_REF: main                     # pin to a commit SHA once the looks are approved
+      SPEKTRAFILM_REF: 3bb2c2d2801ff68b92019cf1dbcbb133d60832bc
       FILMS: natural400 gold200 cinema250d tungsten800t vivid100 mono400
       APK: FramedMVP/app/build/outputs/apk/release/app-release.apk
       AAB: FramedMVP/app/build/outputs/bundle/release/app-release.aab
@@ -188,9 +188,11 @@ jobs:
           uv pip install "git+https://github.com/andreavolpato/spektrafilm.git@$SPEKTRAFILM_REF"
           python FramedMVP/tools/make_luts.py "$D"
           printf '%s\n' \
-            'Film LUTs generated with spektrafilm by Andrea Volpato, then adjusted.' \
+            'Derived from spektrafilm by Andrea Volpato' \
             'https://github.com/andreavolpato/spektrafilm' \
-            'Profiles and LUTs: CC BY-SA 4.0, see SPEKTRAFILM_LICENSE.txt in that repository.' > "$D/ATTRIBUTION.txt"
+            'Licensed CC BY-SA 4.0' \
+            'https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt' \
+            'Modified by the Framed developers.' > "$D/ATTRIBUTION.txt"
 
       - name: Verify film LUTs
         run: |
