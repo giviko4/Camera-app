@@ -15,6 +15,8 @@ jobs:
       SEG_PORTRAIT: selfie_multiclass_256x256.tflite # must match SEG_PORTRAIT in PhotoEditor.kt
       SIGLIP: siglip2_vision.tflite             # must match MODEL in StyleIndex.kt
       AESTHETIC: aesthetic_siglip.json          # must match AESTHETIC in StyleIndex.kt
+      SPEKTRAFILM_REF: main                     # pin to a commit SHA once the looks are approved
+      FILMS: natural400 gold200 cinema250d tungsten800t vivid100 mono400
       APK: FramedMVP/app/build/outputs/apk/release/app-release.apk
       AAB: FramedMVP/app/build/outputs/bundle/release/app-release.aab
     steps:
@@ -67,6 +69,9 @@ jobs:
         run: |
           for N in "$MODEL" "$DEPTH" "$FACE" "$POSE" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP" "$AESTHETIC"; do
             grep -rF "\"$N\"" FramedMVP/app/src/main/java
+          done
+          for F in $FILMS; do
+            grep -rF "\"$F.cube\"" FramedMVP/app/src/main/java
           done
 
       - uses: actions/setup-python@v6
@@ -172,41 +177,50 @@ jobs:
           /tmp/style/bin/pip install -q mediapipe==1.5.0 ai-edge-litert pillow "numpy<2.4" tensorflow-cpu==2.20.0
           /tmp/style/bin/python FramedMVP/tools/check_models.py "$ASSETS" reference_photos
 
-      - name: Download film LUTs
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Bake film LUTs (spektrafilm)
         run: |
-          B=https://huggingface.co/Norton0924/OpenSourceLuts/resolve/main/luts
           D="$ASSETS/luts"
-          mkdir -p "$D"
-          get() { curl -fL --retry 5 --retry-all-errors -o "$D/$1" "$B/$2"; }
-          get p400.lut16  pro/olut_P09_rt.lut16    # Kodak Portra 400
-          get g200.lut16  daily/olut_D17_sl.lut16  # Kodak Gold 200
-          get n1600.lut16 daily/olut_D04_sl.lut16  # Fuji Natura 1600
-          get c800t.lut16 cine/olut_C13_sl.lut16   # Vision3 500T, the stock behind CineStill 800T
-          get mono.lut16  bw/olut_B09_rt.lut16     # Ilford HP5 Plus 400
+          rm -rf "$D" && mkdir -p "$D"
+          uv venv --python 3.13 /tmp/sf
+          source /tmp/sf/bin/activate
+          uv pip install "git+https://github.com/andreavolpato/spektrafilm.git@$SPEKTRAFILM_REF"
+          python FramedMVP/tools/make_luts.py "$D"
           printf '%s\n' \
-            'Film LUTs from https://huggingface.co/Norton0924/OpenSourceLuts' \
-            'p400, mono: RawTherapee Film Simulation, CC BY-SA 4.0' \
-            'g200, n1600, c800t: Spectral Film LUT, MIT' > "$D/ATTRIBUTION.txt"
+            'Film LUTs generated with spektrafilm by Andrea Volpato, then adjusted.' \
+            'https://github.com/andreavolpato/spektrafilm' \
+            'Profiles and LUTs: CC BY-SA 4.0, see SPEKTRAFILM_LICENSE.txt in that repository.' > "$D/ATTRIBUTION.txt"
 
       - name: Verify film LUTs
         run: |
           ls -l "$ASSETS/luts"
-          for F in p400 g200 n1600 c800t mono; do
-            L="$ASSETS/luts/$F.lut16"
-            test "$(head -c 4 "$L")" = "LUT1"
-            test "$(stat -c %s "$L")" -eq 215630   # 8 byte header + 33x33x33 RGB16
-          done
+          cat > verify_luts.py <<'EOF'
+          import os, sys
+          import numpy as np
+          d, names = sys.argv[1], os.environ["FILMS"].split()
+          luts = {}
+          for n in names:
+              lines = open(f"{d}/{n}.cube").read().split("\n")
+              assert lines[0] == "LUT_3D_SIZE 33", f"{n}: bad header"
+              a = np.array([l.split() for l in lines[1:] if l], float)
+              assert a.shape == (33 ** 3, 3), f"{n}: shape {a.shape}"
+              assert np.isfinite(a).all() and a.min() >= 0 and a.max() <= 1, f"{n}: out of range"
+              grey = a[[i * (33 * 33 + 33 + 1) for i in range(33)]].mean(1)
+              assert grey[0] < .25 and grey[-1] > .75, f"{n}: black {grey[0]:.2f}, white {grey[-1]:.2f}"
+              assert grey[8] < grey[16] < grey[24], f"{n}: grey ramp not rising"
+              luts[n] = a
+          assert np.ptp(luts["mono400"], axis=1).max() < 1e-4, "mono400 is not neutral"
+          for i, n in enumerate(names):
+              for m in names[i + 1:]:
+                  assert np.abs(luts[n] - luts[m]).mean() > .005, f"{n} and {m} are nearly identical"
+          print("all film LUTs passed")
+          EOF
+          /tmp/sf/bin/python verify_luts.py "$ASSETS/luts"
 
       - name: Build style index from reference photos (RF-DETR + SigLIP 2)
         run: |
           /tmp/style/bin/python FramedMVP/tools/build_style_index.py reference_photos "$ASSETS/$MODEL" "$ASSETS/$SIGLIP" "$ASSETS/style_index.json"
-
-      - name: Bake Velvet 400 and HK Night LUTs
-        run: |
-          /tmp/style/bin/pip install -q scipy
-          /tmp/style/bin/python FramedMVP/tools/make_luts.py "$ASSETS/luts"
-          test "$(wc -l < "$ASSETS/luts/velvet400.cube")" -eq 35938
-          test "$(wc -l < "$ASSETS/luts/hknight.cube")" -eq 35938
 
       - name: Build APK & AAB
         env:
@@ -220,10 +234,13 @@ jobs:
           fi
           gradle -p FramedMVP assembleRelease bundleRelease
 
-      - name: Verify models are inside the APK, uncompressed
+      - name: Verify models and LUTs are inside the APK
         run: |
           for F in "$MODEL" "$DEPTH" "$FACE" "$POSE" "$SEG_OBJ" "$SEG_OBJ_B" "$SEG_PORTRAIT" "$SIGLIP"; do
             unzip -v "$APK" "assets/$F" | grep -q "Stored"
+          done
+          for F in $FILMS; do
+            unzip -l "$APK" "assets/luts/$F.cube"
           done
 
       - uses: actions/upload-artifact@v4
